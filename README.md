@@ -67,15 +67,20 @@ validates the registry before running.
   applicable). Environment values are never read or shown.
 - `cait render [--kind mcp|other] [--id ID]... [--json]` — renders the
   selected stdio connections into an `mcpServers` JSON document on stdout:
-  `{"mcpServers":{"<id>":{"command":"...","args":[...],"env":{"NAME":"NAME"}}}}`.
+  `{"mcpServers":{"<id>":{"command":"...","args":[...],"env":{"NAME":"${NAME}"}}}}`.
   Both default and `--json` modes write JSON to stdout; default is compact
   and `--json` is pretty-printed with sorted keys. Non-stdio (`http`/`sse`)
   selected tools are skipped with `cait: skipped <id> (transport <t> is not stdio)`
   on stderr. Empty selections emit `{"mcpServers":{}}` and exit `0`.
 
-Render placeholder rule: `env` values in the rendered document are the
-variable names themselves; the harness fills them from its own minimal
-environment — `cait` never reads or holds a secret.
+Render rule: each `env` value in the rendered document is `${NAME}`, a
+reference to the variable and never its value; `cait` reads no environment
+variable and holds no secret. **Only Claude Code reads this form.** It puts in
+the variable of its own environment; if that is unset, the server receives the
+text `${NAME}` and `claude mcp list` warns. opencode and Antigravity CLI (`agy`)
+hand the text to the server as it is; both pass their own environment to a
+server, so for them the entry has to be left out. Codex is configured in TOML
+and does not read this document.
 
 Exit codes:
 

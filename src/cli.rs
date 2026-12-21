@@ -56,8 +56,9 @@ pub struct RenderedServer<'a> {
     pub command: &'a str,
     /// Declared command arguments.
     pub args: &'a [String],
-    /// Declared environment variable names mapped to themselves as placeholders.
-    pub env: BTreeMap<&'a str, &'a str>,
+    /// Each declared environment variable name, mapped to the reference to it
+    /// that Claude Code expands: `${NAME}`. Never a value.
+    pub env: BTreeMap<&'a str, String>,
 }
 
 /// The CLI string name for a [`ToolKind`].
@@ -239,10 +240,11 @@ pub fn build_render_document<'a>(
     for tool in selected {
         match tool.transport {
             Transport::Stdio => {
-                let env: BTreeMap<&'a str, &'a str> = tool
+                // A bare name would reach the server as the value.
+                let env: BTreeMap<&'a str, String> = tool
                     .needs_env()
                     .iter()
-                    .map(|name| (name.as_str(), name.as_str()))
+                    .map(|name| (name.as_str(), format!("${{{name}}}")))
                     .collect();
                 mcp_servers.insert(
                     tool.id.as_str(),

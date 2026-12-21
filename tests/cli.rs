@@ -330,9 +330,11 @@ fn render_stdio_only() {
                 "docs-mcp": {
                     "command": "docs-mcp-server",
                     "args": ["--root", "docs"],
+                    // References, which Claude Code expands. A bare name
+                    // would reach the server as the value.
                     "env": {
-                        "DOCS_API_KEY": "DOCS_API_KEY",
-                        "DOCS_REGION": "DOCS_REGION"
+                        "DOCS_API_KEY": "${DOCS_API_KEY}",
+                        "DOCS_REGION": "${DOCS_REGION}"
                     }
                 }
             }

@@ -329,14 +329,12 @@ fn render_stdio_only() {
             "mcpServers": {
                 "docs-mcp": {
                     "command": "docs-mcp-server",
-                    "args": ["--root", "docs"],
-                    // References, which Claude Code expands. A bare name
-                    // would reach the server as the value.
-                    "env": {
-                        "DOCS_API_KEY": "${DOCS_API_KEY}",
-                        "DOCS_REGION": "${DOCS_REGION}"
-                    }
+                    "args": ["--root", "docs"]
                 }
+            },
+            // Names only, and none for the server that was left out.
+            "requires_env": {
+                "docs-mcp": ["DOCS_API_KEY", "DOCS_REGION"]
             }
         })
     );
@@ -356,15 +354,11 @@ fn render_stdio_only() {
     );
     let pretty_parsed: Value = serde_json::from_str(&pretty_text).expect("valid pretty json");
     assert_eq!(pretty_parsed, parsed);
-    // Keys inside the server entry must be sorted: args, command, env.
-    let args_pos = pretty_text.find("\"args\"").expect("args key");
-    let cmd_pos = pretty_text.find("\"command\"").expect("command key");
-    let env_pos = pretty_text.find("\"env\"").expect("env key");
-    assert!(args_pos < cmd_pos && cmd_pos < env_pos);
-    // Env keys must also be sorted: DOCS_API_KEY before DOCS_REGION.
-    let key_pos = pretty_text.find("\"DOCS_API_KEY\"").expect("DOCS_API_KEY");
-    let reg_pos = pretty_text.find("\"DOCS_REGION\"").expect("DOCS_REGION");
-    assert!(key_pos < reg_pos);
+    // Keys are sorted, and so are the names.
+    let place = |text: &str| pretty_text.find(text).expect(text);
+    assert!(place("\"args\"") < place("\"command\""));
+    assert!(place("\"mcpServers\"") < place("\"requires_env\""));
+    assert!(place("\"DOCS_API_KEY\"") < place("\"DOCS_REGION\""));
 }
 
 #[test]
@@ -417,6 +411,17 @@ command = "docs-mcp-server"
 "#;
     let path = write_registry(&dir, "tools.toml", stdio_only);
 
+    let plain = cait()
+        .arg("--registry")
+        .arg(&path)
+        .arg("render")
+        .output()
+        .expect("run cait render");
+    assert_eq!(
+        stdout_str(&plain),
+        "{\"mcpServers\":{\"docs-mcp\":{\"command\":\"docs-mcp-server\",\"args\":[]}},\"requires_env\":{}}\n"
+    );
+
     let out = cait()
         .arg("--registry")
         .arg(&path)
@@ -426,6 +431,9 @@ command = "docs-mcp-server"
         .output()
         .expect("run cait render --kind other");
     assert_eq!(out.status.code(), Some(0));
-    assert_eq!(stdout_str(&out), "{\"mcpServers\":{}}\n");
+    assert_eq!(
+        stdout_str(&out),
+        "{\"mcpServers\":{},\"requires_env\":{}}\n"
+    );
     assert_eq!(stderr_str(&out), "");
 }

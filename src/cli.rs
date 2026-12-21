@@ -5,7 +5,7 @@
 //! they never spawn a declared tool, open a network connection, or read
 //! any environment variable.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
@@ -47,6 +47,10 @@ pub struct RenderDocument<'a> {
     /// Map from tool id to rendered stdio server entry.
     #[serde(rename = "mcpServers")]
     pub mcp_servers: BTreeMap<&'a str, RenderedServer<'a>>,
+    /// The names of the environment variables each rendered server needs, by
+    /// tool id; a server that needs none is not listed. Whoever starts the
+    /// harness sets them, and refuses when one is not set.
+    pub requires_env: BTreeMap<&'a str, BTreeSet<&'a str>>,
 }
 
 /// One rendered stdio server entry under `mcpServers`.
@@ -56,9 +60,6 @@ pub struct RenderedServer<'a> {
     pub command: &'a str,
     /// Declared command arguments.
     pub args: &'a [String],
-    /// Each declared environment variable name, mapped to the reference to it
-    /// that Claude Code expands: `${NAME}`. Never a value.
-    pub env: BTreeMap<&'a str, String>,
 }
 
 /// The CLI string name for a [`ToolKind`].
@@ -237,21 +238,22 @@ pub fn build_render_document<'a>(
     selected.sort_by(|a, b| a.id.cmp(&b.id));
 
     let mut mcp_servers: BTreeMap<&'a str, RenderedServer<'a>> = BTreeMap::new();
+    let mut requires_env: BTreeMap<&'a str, BTreeSet<&'a str>> = BTreeMap::new();
     for tool in selected {
         match tool.transport {
             Transport::Stdio => {
-                // A bare name would reach the server as the value.
-                let env: BTreeMap<&'a str, String> = tool
-                    .needs_env()
-                    .iter()
-                    .map(|name| (name.as_str(), format!("${{{name}}}")))
-                    .collect();
+                // No `env` entry: each harness reads one its own way, and a
+                // server inherits the variables where none stands.
+                let names: BTreeSet<&'a str> =
+                    tool.needs_env().iter().map(String::as_str).collect();
+                if !names.is_empty() {
+                    requires_env.insert(tool.id.as_str(), names);
+                }
                 mcp_servers.insert(
                     tool.id.as_str(),
                     RenderedServer {
                         command: tool.command.as_deref().unwrap_or(""),
                         args: &tool.args,
-                        env,
                     },
                 );
             }
@@ -266,7 +268,10 @@ pub fn build_render_document<'a>(
         }
     }
 
-    Ok(RenderDocument { mcp_servers })
+    Ok(RenderDocument {
+        mcp_servers,
+        requires_env,
+    })
 }
 
 /// Render selected stdio tools as an `mcpServers` JSON document on stdout.

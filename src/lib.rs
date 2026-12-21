@@ -6,6 +6,11 @@
 //! ever holding a secret value, so harnesses can be handed a rendered
 //! MCP configuration. Tools ask for a bucket (kind and tier), never a
 //! model.
+//!
+//! The [`registry`] module declares those connections: strict TOML
+//! parsing and validation, with environment variable names only.
+
+pub mod registry;
 
 /// The name of this crate.
 pub const CRATE_NAME: &str = "cait";

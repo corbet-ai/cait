@@ -96,6 +96,13 @@ Exit codes:
 No command spawns a declared tool, opens a network connection, or reads any
 environment variable.
 
+## Browser tools
+
+`browser/` holds two Chromium drivers over the DevTools protocol:
+`browser/cdp-browser/cdp.mjs` starts a browser per run and kills it, and
+`browser/agent-browser/` starts a browser with its own profile (over ssh,
+or locally) and drives its tabs. See the README in each folder.
+
 ## Releases
 
 `cait` has a release. It is built when it is dispatched, never on a commit: one static x86_64 Linux binary (`cait-v<version>-x86_64-unknown-linux-musl`), plus `SHA256SUMS` added by promotion. A release is tagged `cait-v<version>`, the version being the one in `Cargo.toml`. See `.ci/release.toml` and `.ci/cait-release-build.sh`.

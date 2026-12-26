@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# agent-browser: a Chromium for web work that needs a logged-in session (token minting,
+# settings pages without an API). Runs on the target machine (AGENT_BROWSER_HOST; without a host, this
+# machine) in its OWN profile with the Bitwarden extension as part of the standard profile, and is driven
+# from here over CDP through an SSH tunnel.
+#
+#   agent-browser start [url...]   start (or reuse) the browser on the target, open the URLs, open the tunnel
+#   agent-browser stop             stop the browser (the profile and its logins stay)
+#   agent-browser status           tabs of the running browser
+#   node cdpa.mjs ...              drive tabs (list/nav/eval/fill/click/text/shot), see its header
+#
+# Settings: AGENT_BROWSER_HOST (user@host for ssh; empty runs locally), AGENT_BROWSER_PROFILE (folder on
+# the target; default ~/.local/state/agent-browser/profile), AGENT_BROWSER_REMOTE_PORT (CDP port on the
+# target, default 9333), AGENT_BROWSER_LOCAL_PORT (tunnel port here, default 9334), AGENT_BROWSER_CHROMIUM
+# (browser command on the target, default chromium), AGENT_BROWSER_UNIT (user service name, default
+# agent-browser). CDP listens on the target's 127.0.0.1 only; the tunnel maps it to the local port.
+# A _COMMAND setting prints the value, as in clcd: read from the environment or the settings file
+# (AGENT_BROWSER_SETTINGS, default ~/.config/cait/agent-browser.sh), a shell file read at start.
+set -euo pipefail
+me=${0##*/}
+conf=${AGENT_BROWSER_SETTINGS:-${XDG_CONFIG_HOME:-$HOME/.config}/cait/agent-browser.sh}
+# shellcheck source=/dev/null
+if [ -f "$conf" ]; then . "$conf"; fi
+# value VAR: the value of VAR, else the output of the command in VAR_COMMAND.
+value() {
+  local direct=$1 command=$1_COMMAND
+  if [ -n "${!direct:-}" ]; then printf '%s' "${!direct}"
+  elif [ -n "${!command:-}" ]; then bash -c "${!command}"
+  else return 1; fi
+}
+HOST=${AGENT_BROWSER_HOST:-}
+if [ -z "$HOST" ] && [ -n "${AGENT_BROWSER_HOST_COMMAND:-}" ]; then HOST=$(value AGENT_BROWSER_HOST) || HOST=; fi
+PROFILE=${AGENT_BROWSER_PROFILE:-}
+if [ -z "$PROFILE" ] && [ -n "${AGENT_BROWSER_PROFILE_COMMAND:-}" ]; then PROFILE=$(value AGENT_BROWSER_PROFILE) || PROFILE=; fi
+PROFILE=${PROFILE:-\$HOME/.local/state/agent-browser/profile}
+RPORT=${AGENT_BROWSER_REMOTE_PORT:-9333}
+LPORT=${AGENT_BROWSER_LOCAL_PORT:-9334}
+[ -n "$HOST" ] || LPORT=$RPORT  # on this machine there is no tunnel
+CHROMIUM=${AGENT_BROWSER_CHROMIUM:-chromium}
+UNIT=${AGENT_BROWSER_UNIT:-agent-browser}
+BW=nngceckbapebfimnlniiiahkandclblb   # Bitwarden Password Manager (Chrome Web Store id)
+cmd=${1:-status}; shift || true
+if [ -n "$HOST" ]; then
+  remote() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST" "bash -s" -- "$@"; }
+else
+  remote() { bash -s -- "$@"; }
+fi
+case "$cmd" in
+  start)
+    urls=$(printf '%q ' "$@")
+    remote <<SH
+set -e
+P=$PROFILE
+mkdir -p "\$P/External Extensions" && chmod 700 "\$P"
+printf '{"external_update_url": "https://clients2.google.com/service/update2/crx"}\n' > "\$P/External Extensions/$BW.json"
+if ! systemctl --user is-active --quiet $UNIT.service; then
+  systemd-run --user --unit=$UNIT --collect -E WAYLAND_DISPLAY=\${WAYLAND_DISPLAY:-wayland-1} -E XDG_RUNTIME_DIR=/run/user/\$(id -u) \\
+    $CHROMIUM --ozone-platform=wayland --user-data-dir="\$P" --remote-debugging-address=127.0.0.1 \\
+    --remote-debugging-port=$RPORT --no-first-run --new-window $urls >/dev/null
+fi
+SH
+    if [ -n "$HOST" ]; then
+      pgrep -f "$LPORT:127.0.0.1:$RPORT" >/dev/null || ssh -o BatchMode=yes -o ExitOnForwardFailure=yes -f -N -L $LPORT:127.0.0.1:$RPORT "$HOST"
+    fi
+    sleep 2; CDP=http://127.0.0.1:$LPORT node "$(dirname "$0")/cdpa.mjs" list ;;
+  stop) remote <<EOF
+systemctl --user stop $UNIT.service || true
+EOF
+    ;;
+  status) CDP=http://127.0.0.1:$LPORT node "$(dirname "$0")/cdpa.mjs" list ;;
+  *) echo "usage: agent-browser start [url...] | stop | status" >&2; exit 2 ;;
+esac

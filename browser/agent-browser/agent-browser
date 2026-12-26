@@ -4,7 +4,7 @@
 # machine) in its OWN profile with the Bitwarden extension as part of the standard profile, and is driven
 # from here over CDP through an SSH tunnel.
 #
-#   agent-browser start [url...]   start (or reuse) the browser on the target, open the URLs, open the tunnel
+#   agent-browser start [url...]   start (or reuse) the browser on the target, open the URLs (only when it was not running), open the tunnel
 #   agent-browser stop             stop the browser (the profile and its logins stay)
 #   agent-browser status           tabs of the running browser
 #   node cdpa.mjs ...              drive tabs (list/nav/eval/fill/click/text/shot), see its header
@@ -14,7 +14,7 @@
 # target, default 9333), AGENT_BROWSER_LOCAL_PORT (tunnel port here, default 9334), AGENT_BROWSER_CHROMIUM
 # (browser command on the target, default chromium), AGENT_BROWSER_UNIT (user service name, default
 # agent-browser). CDP listens on the target's 127.0.0.1 only; the tunnel maps it to the local port.
-# A _COMMAND setting prints the value, as in clcd: read from the environment or the settings file
+# AGENT_BROWSER_HOST_COMMAND and AGENT_BROWSER_PROFILE_COMMAND may print the value instead: read from the environment or the settings file
 # (AGENT_BROWSER_SETTINGS, default ~/.config/cait/agent-browser.sh), a shell file read at start.
 set -euo pipefail
 me=${0##*/}
@@ -48,6 +48,8 @@ case "$cmd" in
   start)
     # Profile and addresses travel inside the script on standard input, quoted for bash. As arguments of ssh the shell of
     # the target would split them again, and an address with & or ; would run there as a command.
+    # An address that begins with - would be read as an option of Chromium, and some of those start programs.
+    for u in "$@"; do case $u in -*) echo "agent-browser: not an address: $u" >&2; exit 2 ;; esac; done
     urls=""; [ $# -eq 0 ] || urls=$(printf '%q ' "$@")
     p='"$HOME/.local/state/agent-browser/profile"'; [ -z "$PROFILE" ] || p=$(printf '%q' "$PROFILE")
     remote <<SH

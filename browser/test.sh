@@ -5,6 +5,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 t=$(mktemp -d "${TMPDIR:-/tmp}/browser-test.XXXXXX")
 trap 'find "$t" -mindepth 1 -delete 2>/dev/null; rmdir "$t" 2>/dev/null' EXIT
 mkdir -p "$t/bin" "$t/home"
+node=$(command -v node)   # the real one: a fake stands before it in PATH below
 fail=0; ok() { echo "ok    $1"; }; bad() { echo "FAIL  $1"; fail=1; }
 
 # fake chromium/systemctl/systemd-run/ssh/node: record argv, one argument per line, to $FAKE_LOG.<prog>
@@ -54,10 +55,12 @@ grep -qxF -- "--user-data-dir=$t/prof ile" "$FAKE_LOG" && ok "remote start: prof
 AGENT_BROWSER_HOST="user@host" bash "$here/agent-browser/agent-browser" start >/dev/null 2>&1
 grep -qxF -- "--user-data-dir=$t/home/.local/state/agent-browser/profile" "$FAKE_LOG" && ! grep -q '^$' "$FAKE_LOG" && ok "remote start: default profile, no empty argument" || bad "remote start default (log: $(cat "$FAKE_LOG"))"
 
+: > "$FAKE_LOG"
+bash "$here/agent-browser/agent-browser" start "--gpu-launcher=touch $t/ran" >/dev/null 2>&1; [ $? = 2 ] && [ ! -s "$FAKE_LOG" ] && ok "start: an option in place of an address is refused" || bad "start: option as address"
 # cdpa.mjs fill: text from CDP_TEXT when the argument is missing (grep the source logic via a small node check is hard offline;
 # assert the code path exists and node --check passes)
-node --check "$here/agent-browser/cdpa.mjs" && grep -q 'CDP_TEXT' "$here/agent-browser/cdpa.mjs" && ok "cdpa.mjs: fill falls back to CDP_TEXT, syntax ok" || bad "cdpa.mjs CDP_TEXT"
-node --check "$here/cdp-browser/cdp.mjs" && ok "cdp.mjs: syntax ok" || bad "cdp.mjs syntax"
+"$node" --check "$here/agent-browser/cdpa.mjs" && grep -q 'CDP_TEXT' "$here/agent-browser/cdpa.mjs" && ok "cdpa.mjs: fill falls back to CDP_TEXT, syntax ok" || bad "cdpa.mjs CDP_TEXT"
+"$node" --check "$here/cdp-browser/cdp.mjs" && ok "cdp.mjs: syntax ok" || bad "cdp.mjs syntax"
 grep -q 's.env' "$here/cdp-browser/cdp.mjs" && grep -A2 's.keys' "$here/cdp-browser/cdp.mjs" | grep -q 'env' && ok "cdp.mjs: keys step reads env" || bad "cdp.mjs keys env"
 # cdp.mjs shot width: argument after the file name, not the file name itself
 grep -q 'process.argv\[5\]' "$here/cdp-browser/cdp.mjs" && ok "cdp.mjs: shot width is argv after the file name" || bad "cdp.mjs shot width"

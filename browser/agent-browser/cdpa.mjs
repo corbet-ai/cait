@@ -5,7 +5,9 @@
 import { writeFileSync } from 'node:fs';
 const base = process.env.CDP || 'http://127.0.0.1:9334';
 const [cmd, tab, arg] = process.argv.slice(2);
-const tabs = await (await fetch(`${base}/json/list`)).json();
+const tabs = await fetch(`${base}/json/list`).then(r => r.json()).catch(e => {
+  console.error(`no browser answers at ${base} (${e.cause?.code ?? e.message})`); process.exit(3);
+});
 if (cmd === 'list') { for (const t of tabs) if (t.type === 'page') console.log(t.id.slice(0, 8), t.url.slice(0, 100)); process.exit(0); }
 const t = tabs.find(x => x.id.startsWith(tab));
 if (!t) { console.error('no tab', tab); process.exit(2); }

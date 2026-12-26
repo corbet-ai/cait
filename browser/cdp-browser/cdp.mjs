@@ -2,16 +2,20 @@
 // cdp.mjs shot|dom|eval — one-shot Chromium CDP runs. Always kills the browser.
 import { spawn } from "child_process";
 import fs from "fs";
+import path from "path";
+import os from "os";
 
 const CHROMIUM = process.env.CDP_CHROMIUM || "/usr/bin/chromium";
 const PORT = process.env.CDP_PORT || "9333";
-const PROFILE = process.env.CDP_PROFILE || "/tmp/opencode/cdp-profile";
+const stateHome = process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state");
+const PROFILE = process.env.CDP_PROFILE || path.join(stateHome, "cdp-browser", "profile");
+const SHOT_DEFAULT = path.join(stateHome, "cdp-browser", "shot.png");
 const HEADED = process.env.HEADED === "1";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function launch(url) {
-  fs.mkdirSync(PROFILE, { recursive: true });
+  for (const d of [PROFILE, path.dirname(SHOT_DEFAULT)]) { fs.mkdirSync(d, { recursive: true, mode: 0o700 }); fs.chmodSync(d, 0o700); }
   const args = [
     ...(HEADED ? [] : ["--headless=new", "--no-sandbox", "--disable-gpu"]),
     `--remote-debugging-port=${PORT}`,
@@ -91,8 +95,10 @@ async function main() {
   browser = child;
   try {
     if (cmd === "shot") {
-      const out = arg || "/tmp/opencode/shot.png";
-      const width = parseInt(process.argv[4] || "1280", 10);
+      const out = arg || SHOT_DEFAULT;
+      const rawW = process.argv[5];
+      const parsedW = rawW !== undefined ? parseInt(rawW, 10) : NaN;
+      const width = Number.isFinite(parsedW) && parsedW > 0 ? parsedW : 1280;
       await withPage(url, async (send) => {
         await send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
         await sleep(800);
@@ -157,7 +163,7 @@ async function main() {
             await send("Runtime.evaluate", { expression: `${q(s.fill)}.focus()` });
             await send("Input.insertText", { text });
           } else if (s.keys) {
-            const text = s.text || "";
+            const text = s.env ? (process.env[s.env] || "") : (s.text || "");
             await send("Runtime.evaluate", { expression: `(e=>{e.focus();e.select();})(document.querySelector(${JSON.stringify(s.keys)}))` });
             for (const ch of text) {
               await send("Input.dispatchKeyEvent", { type: "keyDown", key: ch });

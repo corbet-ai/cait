@@ -32,7 +32,6 @@ HOST=${AGENT_BROWSER_HOST:-}
 if [ -z "$HOST" ] && [ -n "${AGENT_BROWSER_HOST_COMMAND:-}" ]; then HOST=$(value AGENT_BROWSER_HOST) || HOST=; fi
 PROFILE=${AGENT_BROWSER_PROFILE:-}
 if [ -z "$PROFILE" ] && [ -n "${AGENT_BROWSER_PROFILE_COMMAND:-}" ]; then PROFILE=$(value AGENT_BROWSER_PROFILE) || PROFILE=; fi
-PROFILE=${PROFILE:-\$HOME/.local/state/agent-browser/profile}
 RPORT=${AGENT_BROWSER_REMOTE_PORT:-9333}
 LPORT=${AGENT_BROWSER_LOCAL_PORT:-9334}
 [ -n "$HOST" ] || LPORT=$RPORT  # on this machine there is no tunnel
@@ -47,16 +46,20 @@ else
 fi
 case "$cmd" in
   start)
-    urls=$(printf '%q ' "$@")
+    # Profile and addresses travel inside the script on standard input, quoted for bash. As arguments of ssh the shell of
+    # the target would split them again, and an address with & or ; would run there as a command.
+    urls=""; [ $# -eq 0 ] || urls=$(printf '%q ' "$@")
+    p='"$HOME/.local/state/agent-browser/profile"'; [ -z "$PROFILE" ] || p=$(printf '%q' "$PROFILE")
     remote <<SH
 set -e
-P=$PROFILE
+P=$p
+set -- $urls
 mkdir -p "\$P/External Extensions" && chmod 700 "\$P"
 printf '{"external_update_url": "https://clients2.google.com/service/update2/crx"}\n' > "\$P/External Extensions/$BW.json"
 if ! systemctl --user is-active --quiet $UNIT.service; then
   systemd-run --user --unit=$UNIT --collect -E WAYLAND_DISPLAY=\${WAYLAND_DISPLAY:-wayland-1} -E XDG_RUNTIME_DIR=/run/user/\$(id -u) \\
     $CHROMIUM --ozone-platform=wayland --user-data-dir="\$P" --remote-debugging-address=127.0.0.1 \\
-    --remote-debugging-port=$RPORT --no-first-run --new-window $urls >/dev/null
+    --remote-debugging-port=$RPORT --no-first-run --new-window "\$@" >/dev/null
 fi
 SH
     if [ -n "$HOST" ]; then

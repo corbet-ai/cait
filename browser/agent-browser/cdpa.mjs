@@ -1,6 +1,6 @@
 // cdpa.mjs: attach to a running Chromium's CDP (default 127.0.0.1:9334, the tunnel port; set CDP to another base) and act on one tab.
 // usage: node cdpa.mjs list | nav <tab> <url> | eval <tab> <js> | shot <tab> <file.png> | text <tab>
-//        | fill <tab> <js-returning-element> <text>   (bring to front, focus, real keystrokes)
+//        | fill <tab> <js-returning-element> [<text>]   (bring to front, focus, real keystrokes; text from CDP_TEXT when the argument is missing — use it for secrets, never in argv)
 //        | click <tab> <js-returning-element> | upload <tab> <js-returning-file-input> <path on the browser's machine>
 import { writeFileSync } from 'node:fs';
 const base = process.env.CDP || 'http://127.0.0.1:9334';
@@ -18,7 +18,7 @@ const evalJs = async js => { const r = await send('Runtime.evaluate', { expressi
 if (cmd === 'nav') { await send('Page.navigate', { url: arg }); await new Promise(r => setTimeout(r, 4000)); console.log(await evalJs('location.href')); }
 else if (cmd === 'eval') { const v = await evalJs(arg); console.log(typeof v === 'string' ? v : JSON.stringify(v)); }
 else if (cmd === 'fill') {
-  const sel = process.argv[4], txt = process.argv[5];
+  const sel = process.argv[4], txt = process.argv[5] ?? process.env.CDP_TEXT ?? '';
   await send('Page.bringToFront');
   await send('Runtime.evaluate', { expression: '(()=>{const e=(' + sel + '); e.focus(); if(e.select) e.select(); return !!e})()' });
   await send('Input.insertText', { text: txt }); await new Promise(r => setTimeout(r, 600));

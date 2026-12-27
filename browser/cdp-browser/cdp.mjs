@@ -55,14 +55,23 @@ async function withPage(url, fn) {
   let page = targets.find((t) => t.type === "page");
   if (!page) throw new Error("no page target");
   const ws = new WebSocket(page.webSocketDebuggerUrl, { maxPayload: 256 * 1024 * 1024 });
-  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
   let id = 0;
   const pending = new Map();
+  const failPending = (err) => { for (const { rej, timer } of pending.values()) { clearTimeout(timer); rej(err); } pending.clear(); };
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("websocket error")); ws.onclose = () => rej(new Error("websocket closed")); });
+  ws.onerror = () => failPending(new Error("websocket error"));
+  ws.onclose = () => failPending(new Error("websocket closed"));
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
-    if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
+    if (msg.id && pending.has(msg.id)) { const p = pending.get(msg.id); clearTimeout(p.timer); pending.delete(msg.id); p.res(msg); }
   };
-  const send = (m, p) => new Promise((res) => { ws.send(JSON.stringify({ id: ++id, method: m, params: p })); pending.set(id, res); });
+  // Five minutes: an evaluated script may wait for its page that long; without a limit a lost reply hung for ever.
+  const send = (m, p) => new Promise((res, rej) => {
+    const i = ++id;
+    const timer = setTimeout(() => { if (pending.has(i)) { pending.delete(i); rej(new Error("cdp timeout: " + m)); } }, 300000);
+    pending.set(i, { res, rej, timer });
+    try { ws.send(JSON.stringify({ id: i, method: m, params: p })); } catch (e) { clearTimeout(timer); pending.delete(i); rej(e); }
+  });
   try {
     await send("Page.enable", {});
     await send("Runtime.enable", {});
@@ -71,6 +80,17 @@ async function withPage(url, fn) {
     return await fn(send);
   } finally {
     ws.close();
+  }
+}
+
+async function focusEl(send, sel, select = false) {
+  const act = select ? "e.focus(); if (e.select) e.select();" : "e.focus();";
+  const r = await send("Runtime.evaluate", {
+    expression: `(()=>{const e=document.querySelector(${JSON.stringify(sel)});if(!e)return false;${act}return true;})()`,
+    returnByValue: true,
+  });
+  if (r.error || r.result?.exceptionDetails || r.result?.result?.value !== true) {
+    throw new Error("no such element: " + sel);
   }
 }
 
@@ -126,8 +146,7 @@ async function main() {
       let sel = arg, text = process.env.CDP_TEXT || "";
       if (arg && arg.includes("\t")) [sel, text] = arg.split("\t");
       await withPage(url, async (send) => {
-        const q = (e) => `document.querySelector(${JSON.stringify(e)})`;
-        await send("Runtime.evaluate", { expression: `${q(sel)}.focus()` });
+        await focusEl(send, sel);
         await send("Input.insertText", { text });
       });
       console.log("filled " + sel);
@@ -147,7 +166,9 @@ async function main() {
       await withPage(url, async (send) => {
         const r = await send("DOM.getDocument", { depth: 0 });
         const q = await send("DOM.querySelector", { nodeId: r.result.root.nodeId, selector: sel });
-        await send("DOM.setFileInputFiles", { files: [file], nodeId: q.result.nodeId });
+        if (!q.result?.nodeId) throw new Error("no such element: " + sel);
+        const sr = await send("DOM.setFileInputFiles", { files: [file], nodeId: q.result.nodeId });
+        if (sr.error) throw new Error("setFileInputFiles: " + sr.error.message);
         await sleep(2500);
       });
       console.log("uploaded to " + sel);
@@ -156,15 +177,14 @@ async function main() {
       // {shot:file} {sleep:ms} {text:true}. Secrets via env names, never in file.
       const steps = JSON.parse(fs.readFileSync(arg, "utf8"));
       await withPage(url, async (send) => {
-        const q = (e) => `document.querySelector(${JSON.stringify(e)})`;
         for (const s of steps) {
           if (s.fill) {
             const text = s.env ? (process.env[s.env] || "") : (s.text || "");
-            await send("Runtime.evaluate", { expression: `${q(s.fill)}.focus()` });
+            await focusEl(send, s.fill);
             await send("Input.insertText", { text });
           } else if (s.keys) {
             const text = s.env ? (process.env[s.env] || "") : (s.text || "");
-            await send("Runtime.evaluate", { expression: `(e=>{e.focus();e.select();})(document.querySelector(${JSON.stringify(s.keys)}))` });
+            await focusEl(send, s.keys, true);
             for (const ch of text) {
               await send("Input.dispatchKeyEvent", { type: "keyDown", key: ch });
               await send("Input.dispatchKeyEvent", { type: "char", text: ch, unmodifiedText: ch });
@@ -188,7 +208,8 @@ async function main() {
             const r = await send("Runtime.evaluate", { expression: `[...document.querySelectorAll(${JSON.stringify(s.dump)})].map(e => e.outerHTML.slice(0,600)).join("\\n---\\n")`, returnByValue: true });
             console.log("DUMP:" + (r.result.result.value || "(none)"));
           } else if (s.jsclick) {
-            await send("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(s.jsclick)}).click()` });
+            const r = await send("Runtime.evaluate", { expression: `(()=>{const e=document.querySelector(${JSON.stringify(s.jsclick)});if(!e)return false;e.click();return true;})()`, returnByValue: true });
+            if (r.error || r.result?.exceptionDetails || r.result?.result?.value !== true) throw new Error("no such element: " + s.jsclick);
             await sleep(2500);
           } else if (s.goto) {
             await send("Page.navigate", { url: s.goto });
@@ -200,6 +221,7 @@ async function main() {
             const [sel, file] = s.upload.split("\t");
             const dr = await send("DOM.getDocument", { depth: 0 });
             const qq = await send("DOM.querySelector", { nodeId: dr.result.root.nodeId, selector: sel });
+            if (!qq.result?.nodeId) throw new Error("no such element: " + sel);
             const sr = await send("DOM.setFileInputFiles", { files: [file], nodeId: qq.result.nodeId });
             if (sr.error) throw new Error("setFileInputFiles: " + sr.error.message);
             const chk = await send("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(sel)}).files.length`, returnByValue: true });

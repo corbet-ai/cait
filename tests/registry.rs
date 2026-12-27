@@ -317,3 +317,51 @@ fn rejects_empty_registry() {
     assert_eq!(err_kind(""), "empty-registry");
     assert_eq!(err_kind("# no tools declared\n"), "empty-registry");
 }
+
+#[test]
+fn rejects_secret_shaped_command() {
+    let fake = ["sk-", "test", "0123456789abcdef"].concat();
+    let text = format!(
+        r#"
+[[tools]]
+id = "docs-mcp"
+kind = "mcp"
+transport = "stdio"
+command = "{fake}"
+"#
+    );
+    let err = Registry::parse(&text).expect_err("secret-shaped command is rejected");
+    assert_eq!(err.kind, "secret-shaped");
+    assert!(!err.to_string().contains(&fake));
+}
+
+#[test]
+fn rejects_flag_value_absolute_and_parent_paths() {
+    let absolute = r#"
+[[tools]]
+id = "docs-mcp"
+kind = "mcp"
+transport = "stdio"
+command = "docs-mcp-server"
+args = ["--root=/etc/passwd"]
+"#;
+    let parent = r#"
+[[tools]]
+id = "docs-mcp"
+kind = "mcp"
+transport = "stdio"
+command = "docs-mcp-server"
+args = ["--dir=../outside"]
+"#;
+    let benign = r#"
+[[tools]]
+id = "docs-mcp"
+kind = "mcp"
+transport = "stdio"
+command = "docs-mcp-server"
+args = ["--root=docs/sub", "--format=json"]
+"#;
+    assert_eq!(err_kind(absolute), "bad-command");
+    assert_eq!(err_kind(parent), "bad-command");
+    assert!(Registry::parse(benign).is_ok());
+}

@@ -130,6 +130,10 @@ impl Tool {
         for arg in &self.args {
             reject_secret(arg, Shape::Token).map_err(|_| ToolError::new("secret-shaped", id))?;
         }
+        if let Some(command) = &self.command {
+            reject_secret(command, Shape::Token)
+                .map_err(|_| ToolError::new("secret-shaped", id))?;
+        }
         match self.transport {
             Transport::Stdio => {
                 let Some(command) = &self.command else {
@@ -251,6 +255,9 @@ fn check_relative(value: &str) -> Result<(), ToolError> {
         .any(|c| matches!(c, std::path::Component::ParentDir))
     {
         return Err(ToolError::new("bad-command", ""));
+    }
+    if let Some((_, rhs)) = value.split_once('=') {
+        check_relative(rhs)?;
     }
     Ok(())
 }

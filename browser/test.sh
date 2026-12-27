@@ -67,4 +67,248 @@ grep -q 'process.argv\[5\]' "$here/cdp-browser/cdp.mjs" && ok "cdp.mjs: shot wid
 ! grep -q '/tmp/opencode' "$here/cdp-browser/cdp.mjs" && ok "cdp.mjs: no fixed /tmp/opencode path" || bad "cdp.mjs still uses /tmp/opencode"
 grep -q 'XDG_STATE_HOME' "$here/cdp-browser/cdp.mjs" && grep -q 'cdp-browser' "$here/cdp-browser/cdp.mjs" && ok "cdp.mjs: default profile/shot under XDG state" || bad "cdp.mjs default paths"
 
+# Local mock CDP HTTP + WebSocket server for offline behavioural tests of cdpa.mjs and cdp.mjs.
+cat > "$t/mock-cdp.mjs" <<'MOCK'
+import http from 'node:http';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const mode = process.env.MOCK_MODE || 'missing';
+const portFile = process.env.MOCK_PORT_FILE;
+const logFile = process.env.MOCK_LOG_FILE;
+const log = (m) => fs.appendFileSync(logFile, m + '\n');
+
+function sendFrame(sock, obj) {
+  const payload = Buffer.from(JSON.stringify(obj));
+  let header;
+  if (payload.length < 126) {
+    header = Buffer.from([0x81, payload.length]);
+  } else if (payload.length < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x81; header[1] = 126; header.writeUInt16BE(payload.length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x81; header[1] = 127; header.writeBigUInt64BE(BigInt(payload.length), 2);
+  }
+  sock.write(Buffer.concat([header, payload]));
+}
+
+function handleMsg(sock, raw) {
+  const msg = JSON.parse(raw);
+  log(msg.method);
+  if (mode === 'drop' && msg.method === 'Runtime.evaluate') {
+    sock.destroy();
+    return;
+  }
+  if (msg.method === 'Runtime.evaluate') {
+    if (mode === 'upload_err' && msg.params?.returnByValue === false) {
+      sendFrame(sock, { id: msg.id, result: { result: { type: 'object', objectId: 'obj-1' } } });
+      return;
+    }
+    try {
+      const val = vm.runInNewContext(msg.params.expression, {
+        document: { querySelector: () => null, body: { innerText: '' } },
+      });
+      sendFrame(sock, { id: msg.id, result: { result: { type: typeof val, value: val } } });
+    } catch (e) {
+      sendFrame(sock, {
+        id: msg.id,
+        result: {
+          result: { type: 'object', subtype: 'error' },
+          exceptionDetails: { text: 'Uncaught', exception: { description: String(e) } },
+        },
+      });
+    }
+    return;
+  }
+  if (msg.method === 'DOM.getDocument') {
+    sendFrame(sock, { id: msg.id, result: { root: { nodeId: 1 } } });
+    return;
+  }
+  if (msg.method === 'DOM.querySelector') {
+    sendFrame(sock, { id: msg.id, result: { nodeId: mode === 'upload_missing' ? 0 : 2 } });
+    return;
+  }
+  if (msg.method === 'DOM.setFileInputFiles') {
+    if (mode === 'upload_err') {
+      sendFrame(sock, { id: msg.id, error: { code: -32000, message: 'file not found' } });
+    } else {
+      sendFrame(sock, { id: msg.id, result: {} });
+    }
+    return;
+  }
+  sendFrame(sock, { id: msg.id, result: {} });
+}
+
+let port = 0;
+const srv = http.createServer((req, res) => {
+  if (req.url === '/json/list') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify([{
+      id: 'tab10000-0000-0000-0000-000000000000',
+      type: 'page',
+      url: 'http://127.0.0.1/',
+      webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/tab1`,
+    }]));
+    return;
+  }
+  res.writeHead(404); res.end();
+});
+srv.on('upgrade', (req, sock) => {
+  const key = req.headers['sec-websocket-key'];
+  const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+  sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+  let buf = Buffer.alloc(0);
+  sock.on('data', (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    while (buf.length >= 2) {
+      const opcode = buf[0] & 0x0f;
+      const masked = (buf[1] & 0x80) !== 0;
+      let len = buf[1] & 0x7f;
+      let off = 2;
+      if (len === 126) {
+        if (buf.length < 4) return;
+        len = buf.readUInt16BE(2); off = 4;
+      } else if (len === 127) {
+        if (buf.length < 10) return;
+        len = Number(buf.readBigUInt64BE(2)); off = 10;
+      }
+      const maskOff = off;
+      if (masked) off += 4;
+      if (buf.length < off + len) return;
+      const payload = Buffer.from(buf.subarray(off, off + len));
+      if (masked) {
+        for (let i = 0; i < len; i++) payload[i] ^= buf[maskOff + (i & 3)];
+      }
+      buf = buf.subarray(off + len);
+      if (opcode === 8) { sock.end(); return; }
+      if (opcode === 1) handleMsg(sock, payload.toString('utf8'));
+    }
+  });
+});
+srv.listen(0, '127.0.0.1', () => {
+  port = srv.address().port;
+  fs.writeFileSync(portFile, String(port));
+});
+MOCK
+
+cat > "$t/fake-chromium" <<'S'
+#!/usr/bin/env bash
+exec sleep 30
+S
+chmod +x "$t/fake-chromium"
+
+start_mock() { # <mode>: sets MOCK_PID and MOCK_PORT
+  : > "$t/cdp-calls.log"
+  rm -f "$t/mock.port"
+  MOCK_MODE="$1" MOCK_PORT_FILE="$t/mock.port" MOCK_LOG_FILE="$t/cdp-calls.log" "$node" "$t/mock-cdp.mjs" &
+  MOCK_PID=$!
+  for _ in $(seq 1 50); do [ -s "$t/mock.port" ] && break; sleep 0.05; done
+  MOCK_PORT=$(cat "$t/mock.port")
+}
+stop_mock() { kill "$MOCK_PID" 2>/dev/null || true; wait "$MOCK_PID" 2>/dev/null || true; }
+
+mkdir -p "$t/state"
+export XDG_STATE_HOME="$t/state"
+
+# Row 2: cdpa.mjs fill must exit non-zero and must not type CDP_TEXT when selector returns null
+start_mock missing
+CDP="http://127.0.0.1:$MOCK_PORT" CDP_TEXT="secret-val" timeout 10 "$node" "$here/agent-browser/cdpa.mjs" fill tab1 "document.querySelector('#missing')" >"$t/out" 2>"$t/err"; rc=$?
+stop_mock
+if [ "$rc" != 0 ] && ! grep -q '^Input.insertText$' "$t/cdp-calls.log"; then
+  ok "cdpa.mjs fill: missing element exits non-zero without typing"
+else
+  bad "cdpa.mjs fill missing element (rc=$rc, typed=$(grep -c '^Input.insertText$' "$t/cdp-calls.log"))"
+fi
+
+# Row 16: cdpa.mjs upload error must exit non-zero
+start_mock upload_err
+CDP="http://127.0.0.1:$MOCK_PORT" timeout 10 "$node" "$here/agent-browser/cdpa.mjs" upload tab1 "document.querySelector('input')" /no/such >"$t/out" 2>"$t/err"; rc=$?
+stop_mock
+if [ "$rc" != 0 ]; then
+  ok "cdpa.mjs upload: CDP error exits non-zero"
+else
+  bad "cdpa.mjs upload CDP error exited 0 (out=$(cat "$t/out"))"
+fi
+
+# Row 16: cdpa.mjs must exit non-zero with a clean error when the WebSocket drops mid-command
+start_mock drop
+CDP="http://127.0.0.1:$MOCK_PORT" timeout 10 "$node" "$here/agent-browser/cdpa.mjs" eval tab1 "1+1" >"$t/out" 2>"$t/err"; rc=$?
+stop_mock
+if [ "$rc" = 3 ] && grep -qi 'closed\|error\|disconnect' "$t/err"; then
+  ok "cdpa.mjs eval: dropped WebSocket exits 3 with error message"
+else
+  bad "cdpa.mjs eval dropped WebSocket (rc=$rc, err=$(cat "$t/err"))"
+fi
+
+# Row 3: cdp.mjs fill must exit non-zero and must not type CDP_TEXT when element is missing
+start_mock missing
+CDP_CHROMIUM="$t/fake-chromium" CDP_PORT="$MOCK_PORT" CDP_PROFILE="$t/prof" CDP_TEXT="secret-val" \
+  timeout 15 "$node" "$here/cdp-browser/cdp.mjs" fill http://127.0.0.1/ "#missing" >"$t/out" 2>"$t/err"; rc=$?
+stop_mock
+if [ "$rc" != 0 ] && ! grep -q '^Input.insertText$' "$t/cdp-calls.log"; then
+  ok "cdp.mjs fill: missing element exits non-zero without typing"
+else
+  bad "cdp.mjs fill missing element (rc=$rc, typed=$(grep -c '^Input.insertText$' "$t/cdp-calls.log"), err=$(cat "$t/err"))"
+fi
+
+# Row 3: cdp.mjs flow fill must exit non-zero and must not type
+printf '[{"fill":"#missing","env":"CDP_TEXT"}]\n' > "$t/flow-fill.json"
+start_mock missing
+CDP_CHROMIUM="$t/fake-chromium" CDP_PORT="$MOCK_PORT" CDP_PROFILE="$t/prof" CDP_TEXT="secret-val" \
+  timeout 15 "$node" "$here/cdp-browser/cdp.mjs" flow http://127.0.0.1/ "$t/flow-fill.json" >"$t/out" 2>"$t/err"; rc=$?
+stop_mock
+if [ "$rc" != 0 ] && ! grep -q '^Input.insertText$' "$t/cdp-calls.log"; then
+  ok "cdp.mjs flow fill: missing element exits non-zero without typing"
+else
+  bad "cdp.mjs flow fill missing element (rc=$rc, typed=$(grep -c '^Input.insertText$' "$t/cdp-calls.log"), err=$(cat "$t/err"))"
+fi
+
+# Row 3: cdp.mjs flow keys must exit non-zero and must not dispatch keys
+printf '[{"keys":"#missing","env":"CDP_TEXT"}]\n' > "$t/flow-keys.json"
+start_mock missing
+CDP_CHROMIUM="$t/fake-chromium" CDP_PORT="$MOCK_PORT" CDP_PROFILE="$t/prof" CDP_TEXT="secret-val" \
+  timeout 15 "$node" "$here/cdp-browser/cdp.mjs" flow http://127.0.0.1/ "$t/flow-keys.json" >"$t/out" 2>"$t/err"; rc=$?
+stop_mock
+if [ "$rc" != 0 ] && ! grep -q '^Input.dispatchKeyEvent$' "$t/cdp-calls.log"; then
+  ok "cdp.mjs flow keys: missing element exits non-zero without typing"
+else
+  bad "cdp.mjs flow keys missing element (rc=$rc, keys=$(grep -c '^Input.dispatchKeyEvent$' "$t/cdp-calls.log"), err=$(cat "$t/err"))"
+fi
+
+# Neighbouring: cdp.mjs flow jsclick on missing element must exit non-zero
+printf '[{"jsclick":"#missing"}]\n' > "$t/flow-jsclick.json"
+start_mock missing
+CDP_CHROMIUM="$t/fake-chromium" CDP_PORT="$MOCK_PORT" CDP_PROFILE="$t/prof" \
+  timeout 15 "$node" "$here/cdp-browser/cdp.mjs" flow http://127.0.0.1/ "$t/flow-jsclick.json" >"$t/out" 2>"$t/err"; rc=$?
+stop_mock
+if [ "$rc" != 0 ] && grep -q 'no such element' "$t/err"; then
+  ok "cdp.mjs flow jsclick: missing element exits non-zero"
+else
+  bad "cdp.mjs flow jsclick missing element (rc=$rc, err=$(cat "$t/err"))"
+fi
+
+# Neighbouring: cdp.mjs upload error must exit non-zero
+start_mock upload_err
+CDP_CHROMIUM="$t/fake-chromium" CDP_PORT="$MOCK_PORT" CDP_PROFILE="$t/prof" \
+  timeout 15 "$node" "$here/cdp-browser/cdp.mjs" upload http://127.0.0.1/ "$(printf '#file\t/no/such')" >"$t/out" 2>"$t/err"; rc=$?
+stop_mock
+if [ "$rc" != 0 ] && grep -q 'file not found' "$t/err"; then
+  ok "cdp.mjs upload: CDP error exits non-zero"
+else
+  bad "cdp.mjs upload CDP error (rc=$rc, err=$(cat "$t/err"))"
+fi
+
+# Neighbouring: cdp.mjs must exit non-zero with a clean error when the WebSocket drops mid-command
+start_mock drop
+CDP_CHROMIUM="$t/fake-chromium" CDP_PORT="$MOCK_PORT" CDP_PROFILE="$t/prof" \
+  timeout 15 "$node" "$here/cdp-browser/cdp.mjs" eval http://127.0.0.1/ "1+1" >"$t/out" 2>"$t/err"; rc=$?
+stop_mock
+if [ "$rc" = 1 ] && grep -qi 'closed\|error\|disconnect' "$t/err"; then
+  ok "cdp.mjs eval: dropped WebSocket exits 1 with error message"
+else
+  bad "cdp.mjs eval dropped WebSocket (rc=$rc, err=$(cat "$t/err"))"
+fi
+
 [ "$fail" = 0 ] && echo "browser/test: all passed" || { echo "browser/test: FAILED"; exit 1; }

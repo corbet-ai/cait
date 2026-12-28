@@ -12,9 +12,6 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-/// The no-secret contract, stated once for callers and tests.
-pub const CONTRACT: &str = "never a secret value";
-
 /// One declared external tool connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

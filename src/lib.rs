@@ -12,6 +12,3 @@
 
 pub mod cli;
 pub mod registry;
-
-/// The name of this crate.
-pub const CRATE_NAME: &str = "cait";

@@ -6,7 +6,7 @@ set — opens a tunnel to its debugging port, and `cdpa.mjs` then lists,
 reads, navigates and pictures its tabs. The profile and its logins stay
 across stops; delete the profile folder to reset it (a reset profile gets
 the Bitwarden extension back through "External Extensions"; unlock it once).
-It shares the list/nav/eval/fill/click/text/shot verbs with
+It shares the eval/fill/click/upload/text/shot verbs with
 `../cdp-browser/cdp.mjs`, which instead starts a throwaway browser per run
 and kills it; the two are kept separate on purpose.
 

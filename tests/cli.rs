@@ -212,6 +212,34 @@ fn list_filters() {
     assert!(!out.contains(sentinel));
     assert!(!err.contains(sentinel));
 
+    let kind_mcp = cait()
+        .arg("--registry")
+        .arg(&path)
+        .arg("list")
+        .arg("--kind")
+        .arg("mcp")
+        .output()
+        .expect("run cait list --kind mcp");
+    assert_eq!(kind_mcp.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&kind_mcp),
+        "docs-mcp\tmcp\tstdio\tdocs-mcp-server\tDOCS_REGION,DOCS_API_KEY\t2\n"
+    );
+
+    let kind_other = cait()
+        .arg("--registry")
+        .arg(&path)
+        .arg("list")
+        .arg("--kind")
+        .arg("other")
+        .output()
+        .expect("run cait list --kind other");
+    assert_eq!(kind_other.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&kind_other),
+        "status-endpoint\tother\thttp\thttps://example.invalid/status\tSTATUS_TOKEN\t1\n"
+    );
+
     let filtered = cait()
         .arg("--registry")
         .arg(&path)
@@ -436,4 +464,19 @@ command = "docs-mcp-server"
         "{\"mcpServers\":{},\"requires_env\":{}}\n"
     );
     assert_eq!(stderr_str(&out), "");
+
+    let matched = cait()
+        .arg("--registry")
+        .arg(&path)
+        .arg("render")
+        .arg("--kind")
+        .arg("mcp")
+        .output()
+        .expect("run cait render --kind mcp");
+    assert_eq!(matched.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&matched),
+        "{\"mcpServers\":{\"docs-mcp\":{\"command\":\"docs-mcp-server\",\"args\":[]}},\"requires_env\":{}}\n"
+    );
+    assert_eq!(stderr_str(&matched), "");
 }

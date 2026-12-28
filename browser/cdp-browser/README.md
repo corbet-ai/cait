@@ -3,7 +3,7 @@
 `cdp.mjs` starts `/usr/bin/chromium` itself (headless by default), attaches
 over the Chrome DevTools Protocol with zero-dependency Node (built-in
 `WebSocket`), does one job, and always kills the browser it started.
-It shares the shot/dom/eval/fill/click/upload/text verbs with
+It shares the shot/eval/fill/click/upload/text verbs with
 `../agent-browser/cdpa.mjs`, which instead attaches to an already-running
 browser; the two are kept separate on purpose.
 

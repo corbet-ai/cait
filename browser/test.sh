@@ -57,15 +57,8 @@ grep -qxF -- "--user-data-dir=$t/home/.local/state/agent-browser/profile" "$FAKE
 
 : > "$FAKE_LOG"
 bash "$here/agent-browser/agent-browser" start "--gpu-launcher=touch $t/ran" >/dev/null 2>&1; [ $? = 2 ] && [ ! -s "$FAKE_LOG" ] && ok "start: an option in place of an address is refused" || bad "start: option as address"
-# cdpa.mjs fill: text from CDP_TEXT when the argument is missing (grep the source logic via a small node check is hard offline;
-# assert the code path exists and node --check passes)
-"$node" --check "$here/agent-browser/cdpa.mjs" && grep -q 'CDP_TEXT' "$here/agent-browser/cdpa.mjs" && ok "cdpa.mjs: fill falls back to CDP_TEXT, syntax ok" || bad "cdpa.mjs CDP_TEXT"
 "$node" --check "$here/cdp-browser/cdp.mjs" && ok "cdp.mjs: syntax ok" || bad "cdp.mjs syntax"
-grep -q 's.env' "$here/cdp-browser/cdp.mjs" && grep -A2 's.keys' "$here/cdp-browser/cdp.mjs" | grep -q 'env' && ok "cdp.mjs: keys step reads env" || bad "cdp.mjs keys env"
-# cdp.mjs shot width: argument after the file name, not the file name itself
-grep -q 'process.argv\[5\]' "$here/cdp-browser/cdp.mjs" && ok "cdp.mjs: shot width is argv after the file name" || bad "cdp.mjs shot width"
 ! grep -q '/tmp/opencode' "$here/cdp-browser/cdp.mjs" && ok "cdp.mjs: no fixed /tmp/opencode path" || bad "cdp.mjs still uses /tmp/opencode"
-grep -q 'XDG_STATE_HOME' "$here/cdp-browser/cdp.mjs" && grep -q 'cdp-browser' "$here/cdp-browser/cdp.mjs" && ok "cdp.mjs: default profile/shot under XDG state" || bad "cdp.mjs default paths"
 
 # Local mock CDP HTTP + WebSocket server for offline behavioural tests of cdpa.mjs and cdp.mjs.
 cat > "$t/mock-cdp.mjs" <<'MOCK'
@@ -77,6 +70,7 @@ import vm from 'node:vm';
 const mode = process.env.MOCK_MODE || 'missing';
 const portFile = process.env.MOCK_PORT_FILE;
 const logFile = process.env.MOCK_LOG_FILE;
+const paramsFile = process.env.MOCK_PARAMS_FILE;
 const log = (m) => fs.appendFileSync(logFile, m + '\n');
 
 function sendFrame(sock, obj) {
@@ -97,6 +91,9 @@ function sendFrame(sock, obj) {
 function handleMsg(sock, raw) {
   const msg = JSON.parse(raw);
   log(msg.method);
+  if (paramsFile) {
+    fs.appendFileSync(paramsFile, JSON.stringify({ method: msg.method, params: msg.params ?? {} }) + '\n');
+  }
   if (mode === 'drop' && msg.method === 'Runtime.evaluate') {
     sock.destroy();
     return;
@@ -107,8 +104,11 @@ function handleMsg(sock, raw) {
       return;
     }
     try {
+      const doc = mode === 'ok'
+        ? { querySelector: () => ({ focus() {}, select() {}, value: '' }), body: { innerText: '' } }
+        : { querySelector: () => null, body: { innerText: '' } };
       const val = vm.runInNewContext(msg.params.expression, {
-        document: { querySelector: () => null, body: { innerText: '' } },
+        document: doc,
       });
       sendFrame(sock, { id: msg.id, result: { result: { type: typeof val, value: val } } });
     } catch (e) {
@@ -120,6 +120,10 @@ function handleMsg(sock, raw) {
         },
       });
     }
+    return;
+  }
+  if (msg.method === 'Page.captureScreenshot') {
+    sendFrame(sock, { id: msg.id, result: { data: Buffer.from('fake-png').toString('base64') } });
     return;
   }
   if (msg.method === 'DOM.getDocument') {
@@ -195,14 +199,16 @@ MOCK
 
 cat > "$t/fake-chromium" <<'S'
 #!/usr/bin/env bash
+[ -n "${FAKE_CHROMIUM_ARGS:-}" ] && printf '%s\n' "$@" > "$FAKE_CHROMIUM_ARGS"
 exec sleep 30
 S
 chmod +x "$t/fake-chromium"
 
 start_mock() { # <mode>: sets MOCK_PID and MOCK_PORT
   : > "$t/cdp-calls.log"
+  : > "$t/cdp-params.log"
   rm -f "$t/mock.port"
-  MOCK_MODE="$1" MOCK_PORT_FILE="$t/mock.port" MOCK_LOG_FILE="$t/cdp-calls.log" "$node" "$t/mock-cdp.mjs" &
+  MOCK_MODE="$1" MOCK_PORT_FILE="$t/mock.port" MOCK_LOG_FILE="$t/cdp-calls.log" MOCK_PARAMS_FILE="$t/cdp-params.log" "$node" "$t/mock-cdp.mjs" &
   MOCK_PID=$!
   for _ in $(seq 1 50); do [ -s "$t/mock.port" ] && break; sleep 0.05; done
   MOCK_PORT=$(cat "$t/mock.port")
@@ -309,6 +315,56 @@ if [ "$rc" = 1 ] && grep -qi 'closed\|error\|disconnect' "$t/err"; then
   ok "cdp.mjs eval: dropped WebSocket exits 1 with error message"
 else
   bad "cdp.mjs eval dropped WebSocket (rc=$rc, err=$(cat "$t/err"))"
+fi
+
+# cdpa.mjs fill: text from CDP_TEXT when argv[5] is omitted
+start_mock ok
+"$node" --check "$here/agent-browser/cdpa.mjs" && \
+CDP="http://127.0.0.1:$MOCK_PORT" CDP_TEXT="from-env" timeout 10 "$node" "$here/agent-browser/cdpa.mjs" fill tab1 "document.querySelector('#ok')" >"$t/out" 2>"$t/err"; rc=$?
+stop_mock
+if [ "$rc" = 0 ] && grep -qF '"method":"Input.insertText","params":{"text":"from-env"}' "$t/cdp-params.log"; then
+  ok "cdpa.mjs: fill falls back to CDP_TEXT, syntax ok"
+else
+  bad "cdpa.mjs CDP_TEXT (rc=$rc, err=$(cat "$t/err"), params=$(cat "$t/cdp-params.log"))"
+fi
+
+# cdp.mjs flow keys: reads value from env named in step
+printf '[{"keys":"#ok","env":"MY_KEYS"}]\n' > "$t/flow-keys-env.json"
+start_mock ok
+CDP_CHROMIUM="$t/fake-chromium" CDP_PORT="$MOCK_PORT" CDP_PROFILE="$t/prof" MY_KEYS="ab" \
+  timeout 15 "$node" "$here/cdp-browser/cdp.mjs" flow http://127.0.0.1/ "$t/flow-keys-env.json" >"$t/out" 2>"$t/err"; rc=$?
+stop_mock
+if [ "$rc" = 0 ] && \
+   grep -qF '"method":"Input.dispatchKeyEvent","params":{"type":"char","text":"a","unmodifiedText":"a"}' "$t/cdp-params.log" && \
+   grep -qF '"method":"Input.dispatchKeyEvent","params":{"type":"char","text":"b","unmodifiedText":"b"}' "$t/cdp-params.log"; then
+  ok "cdp.mjs: keys step reads env"
+else
+  bad "cdp.mjs keys env (rc=$rc, err=$(cat "$t/err"), params=$(cat "$t/cdp-params.log"))"
+fi
+
+# cdp.mjs shot width: argument after the file name
+start_mock ok
+CDP_CHROMIUM="$t/fake-chromium" CDP_PORT="$MOCK_PORT" CDP_PROFILE="$t/prof" \
+  timeout 15 "$node" "$here/cdp-browser/cdp.mjs" shot http://127.0.0.1/ "$t/custom-shot.png" 1600 >"$t/out" 2>"$t/err"; rc=$?
+stop_mock
+if [ "$rc" = 0 ] && [ "$(cat "$t/out")" = "$t/custom-shot.png" ] && [ -s "$t/custom-shot.png" ] && \
+   grep -qF '"method":"Emulation.setDeviceMetricsOverride","params":{"width":1600,' "$t/cdp-params.log"; then
+  ok "cdp.mjs: shot width is argv after the file name"
+else
+  bad "cdp.mjs shot width (rc=$rc, out=$(cat "$t/out"), err=$(cat "$t/err"), params=$(cat "$t/cdp-params.log"))"
+fi
+
+# cdp.mjs default profile and shot under XDG_STATE_HOME
+rm -f "$t/chromium-args.log"
+start_mock ok
+env -u CDP_PROFILE XDG_STATE_HOME="$t/xdg-state" CDP_CHROMIUM="$t/fake-chromium" FAKE_CHROMIUM_ARGS="$t/chromium-args.log" CDP_PORT="$MOCK_PORT" \
+  timeout 15 "$node" "$here/cdp-browser/cdp.mjs" shot http://127.0.0.1/ >"$t/out" 2>"$t/err"; rc=$?
+stop_mock
+if [ "$rc" = 0 ] && [ "$(cat "$t/out")" = "$t/xdg-state/cdp-browser/shot.png" ] && [ -s "$t/xdg-state/cdp-browser/shot.png" ] && \
+   grep -qxF -- "--user-data-dir=$t/xdg-state/cdp-browser/profile" "$t/chromium-args.log"; then
+  ok "cdp.mjs: default profile/shot under XDG state"
+else
+  bad "cdp.mjs default paths (rc=$rc, out=$(cat "$t/out"), err=$(cat "$t/err"), args=$(cat "$t/chromium-args.log" 2>/dev/null))"
 fi
 
 [ "$fail" = 0 ] && echo "browser/test: all passed" || { echo "browser/test: FAILED"; exit 1; }

@@ -6,7 +6,7 @@
 
 Tools for the cai family: MCP and other tool connections, declared without secrets. This repository is the letter `t` (Tools — MCP and other connections) of family `cai` in `corbet-ai`; tools in the family ask for a bucket (kind and tier), never a model. This repository declares tool connections (which server, which transport, which environment variable names it needs) without ever holding a secret value, so harnesses can be handed a rendered MCP configuration.
 
-Settings stay in the server repository's configs (`configs/ai.nix` in `corbet-infra/infra-corbet-ch`); the matching deployer is `corbet-nix/nixai`, which deploys a published release and never compiles.
+Settings stay in the server repository's configs (`configs/ai.nix` in `corbet-infra/infra`); the matching deployer is `corbet-nix/nixai`, which deploys a published release and never compiles.
 
 ## Build and checks
 
